@@ -29,9 +29,21 @@ export async function prepare(db: D1Database) {
   ready = true;
 }
 
-export async function isFamily(request: Request, env: Env) {
-  const code = cleanCode(request.headers.get('x-family-code'));
-  if (code.length < 12) return false;
-  const row = await env.DB.prepare('SELECT 1 AS ok FROM family WHERE id = 1 AND code_hash = ?').bind(await sha256(code)).first();
+/** Código de la petición, o nada si no tiene la forma de uno: así se rechaza sin tocar la base de datos. */
+export function codeFrom(value: string | null | undefined) {
+  const code = cleanCode(value ?? null);
+  return code.length === 12 ? code : undefined;
+}
+
+/** Huella del código que vale. Se recuerda un rato para no leerla en cada petición. */
+let known: { hash: string; until: number } | undefined;
+export const remember = (hash: string) => { known = { hash, until: Date.now() + 30_000 }; };
+
+export async function isFamily(code: string, env: Env) {
+  const hash = await sha256(code);
+  if (known?.hash === hash && Date.now() < known.until) return true;
+  // Si no coincide se vuelve a leer: puede que otro móvil acabe de cambiar el código.
+  const row = await env.DB.prepare('SELECT 1 AS ok FROM family WHERE id = 1 AND code_hash = ?').bind(hash).first();
+  if (row) remember(hash);
   return row !== null;
 }

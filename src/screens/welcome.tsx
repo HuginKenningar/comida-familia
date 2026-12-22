@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp, useMeta } from '../components/app';
 import { Icon } from '../components/icons';
-import { Chip } from '../components/ui';
+import { Chip, Sheet } from '../components/ui';
 import { ApiError, createFamily, familyExists, joinFamily } from '../lib/api';
 import { setMeta } from '../lib/db';
 import { today } from '../lib/dates';
@@ -47,6 +47,27 @@ export function Welcome({ invite }: { invite?: string }) {
       )}
       {error && <p className="error" role="alert">{error}</p>}
     </main>
+  );
+}
+
+/** El código cambió en otro móvil: se escribe el nuevo sin salir, y lo que faltaba por enviar se conserva. */
+export function NewCodeSheet({ invite, onClose }: { invite?: string; onClose: () => void }) {
+  const { notify } = useApp();
+  const [code, setCode] = useState(invite ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const enter = async () => {
+    setBusy(true); setError('');
+    try { await joinFamily(code); notify('Listo, ya estás al día'); onClose(); } catch (e) { setError(message(e)); setBusy(false); }
+  };
+  return (
+    <Sheet title="Código nuevo de la familia" onClose={onClose}
+      footer={<button className="btn primary wide" disabled={busy || code.replace(/[^A-Za-z0-9]/g, '').length !== 12} onClick={() => void enter()}>{busy ? 'Entrando…' : 'Entrar'}</button>}>
+      <p>Alguien de casa lo ha cambiado. Pídeselo: está en sus Ajustes. No pierdes nada de lo que hayas apuntado aquí.</p>
+      <label className="field"><span>Código</span><input className="code-input" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())}
+        placeholder="ABCD-EFGH-JKMN" autoCapitalize="characters" autoComplete="off" spellCheck={false} /></label>
+      {error && <p className="error" role="alert">{error}</p>}
+    </Sheet>
   );
 }
 

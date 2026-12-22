@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { newId, useApp, useMeta } from '../components/app';
 import { Icon } from '../components/icons';
 import { Avatar, Chip, Sheet } from '../components/ui';
-import { ApiError, findWarehouse, lastSync, subscribeSync, syncNow, syncStatus } from '../lib/api';
+import { ApiError, changeCode, findWarehouse, lastSync, subscribeSync, syncNow, syncStatus } from '../lib/api';
 import { exportBackup, importBackup, wipe } from '../lib/db';
 import { DAYS } from '../lib/dates';
 import { DIETS } from '../lib/diet';
@@ -117,6 +117,30 @@ export function ShareCode({ code }: { code: string }) {
   );
 }
 
+function ChangeCode() {
+  const { notify } = useApp();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const change = async () => {
+    setBusy(true); setError('');
+    try { await changeCode(); setOpen(false); notify('Código cambiado. Pásaselo a la familia'); }
+    catch (e) { setError(e instanceof ApiError ? e.message : 'No se ha podido cambiar. Prueba otra vez.'); }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      <button className="btn ghost" onClick={() => { setError(''); setOpen(true); }}>Cambiar el código</button>
+      {open && <Sheet title="¿Cambiar el código?" onClose={() => setOpen(false)}
+        footer={<><button className="btn" onClick={() => setOpen(false)}>Dejarlo como está</button><button className="btn primary" onClick={() => void change()} disabled={busy}>{busy ? 'Cambiando…' : 'Cambiarlo'}</button></>}>
+        <p>Hazlo si alguien de fuera puede tener el código o si habéis perdido un móvil. El actual dejará de valer en menos de un minuto.</p>
+        <p>No se borra nada. En los demás móviles saldrá un aviso para escribir el nuevo.</p>
+        {error && <p className="error" role="alert">{error}</p>}
+      </Sheet>}
+    </>
+  );
+}
+
 function SyncInfo() {
   const { notify } = useApp();
   const last = useSyncExternalStore(subscribeSync, lastSync);
@@ -165,7 +189,7 @@ export function SettingsScreen() {
     <main className="screen narrow">
       <header className="top"><h1>Ajustes</h1></header>
       <section className="card"><h2>La familia</h2><MemberList /></section>
-      {code && <section className="card"><h2>Entrar desde otro móvil</h2><ShareCode code={code} /><SyncInfo /></section>}
+      {code && <section className="card"><h2>Entrar desde otro móvil</h2><ShareCode code={code} /><SyncInfo /><ChangeCode /></section>}
       <section className="card"><h2>Mercadona</h2>
         <PostalCode />
         <p className="note">{catalog.catalog.products.length.toLocaleString('es-ES')} productos con precios del {new Date(catalog.catalog.date).toLocaleDateString('es-ES')}

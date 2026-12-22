@@ -19,7 +19,9 @@ async function call<T>(path: string, init: RequestInit = {}, { code, timeout = 1
   try {
     const res = await fetch(`/api/${path}`, { ...init, signal: control.signal, headers: { 'content-type': 'application/json', 'x-family-code': key } });
     const body = await res.json().catch((e) => { if (control.signal.aborted) throw e; return null; }) as (T & { error?: string }) | null;
-    if (!res.ok || !body) throw new ApiError(body?.error ?? 'El servidor no responde. Prueba dentro de un rato.', res.status);
+    if (!res.ok || !body) {
+      throw new ApiError(body?.error ?? (res.status === 429 ? 'Hoy se ha llegado al límite gratuito. Mañana volverá a funcionar.' : 'El servidor no responde. Prueba dentro de un rato.'), res.status);
+    }
     return body;
   } catch (e) {
     if (e instanceof ApiError) throw e;
@@ -48,12 +50,41 @@ export async function createFamily() {
 }
 export async function joinFamily(code: string) {
   await call('family', { method: 'PUT' }, { code });
-  await setMeta('code', code.trim().toUpperCase());
+  await useCode(code.trim().toUpperCase());
+  // La que esté en marcha lleva el código anterior.
+  dropStuck(0);
   await sync();
 }
 
+/**
+ * Cambia el código de la familia. El nuevo se guarda antes de enviarlo: si se corta la conexión no se sabe cuál de los
+ * dos vale, y así este móvil puede probar ambos y no se queda fuera.
+ */
+export async function changeCode() {
+  // Si un intento anterior se quedó a medias, se termina ese: el servidor puede tenerlo ya.
+  const next = (await getMeta<string>('nextCode')) ?? newCode();
+  await setMeta('nextCode', next);
+  try { await call('family', { method: 'PATCH', body: JSON.stringify({ code: next }) }); }
+  catch (e) { if (!(await adoptNext())) throw e; return; }
+  await useCode(next);
+}
+
+const useCode = (code: string) => db.transaction('rw', db.meta, async () => {
+  await db.meta.put({ key: 'code', value: code });
+  await db.meta.delete('nextCode');
+});
+
+/** Pasa a usar el código que estaba a medio cambiar, si el servidor ya lo acepta. */
+async function adoptNext() {
+  const next = await getMeta<string>('nextCode');
+  if (!next) return false;
+  try { await call('family', { method: 'PUT' }, { code: next }); } catch { return false; }
+  await useCode(next);
+  return true;
+}
+
 // ───────────── Sincronización ─────────────
-export type SyncStatus = 'ok' | 'sincronizando' | 'sin-conexion' | 'error' | 'codigo';
+export type SyncStatus = 'ok' | 'sincronizando' | 'sin-conexion' | 'error' | 'codigo' | 'limite';
 let status: SyncStatus = 'ok';
 const watchers = new Set<() => void>();
 export const subscribeSync = (fn: () => void) => { watchers.add(fn); return () => { watchers.delete(fn); }; };
@@ -69,6 +100,8 @@ interface Run { started: number; control: AbortController; done: Promise<void> }
 const BATCH = 200;
 let current: Run | undefined;
 let tried = 0;
+/** Cuánto esperar para preguntar otra vez: crece con cada fallo, para no insistir a un servidor que no puede. */
+let pause = 0;
 let again = false;
 
 /** Envía lo pendiente y recibe lo nuevo. Si ya hay una en marcha, se repite al terminar. */
@@ -80,11 +113,12 @@ export function sync(): Promise<void> {
   run.done = (async () => {
     try {
       do { again = false; await round(run); } while (again && current === run);
-      if (current === run) setStatus('ok');
+      if (current === run) { pause = 0; setStatus('ok'); }
     } catch (e) {
       if (current !== run) return;
       const code = e instanceof ApiError ? e.status : -1;
-      setStatus(code === 0 ? 'sin-conexion' : code === 401 ? 'codigo' : 'error');
+      pause = Math.min(pause ? pause * 2 : 5_000, code === 0 ? 15_000 : 60_000);
+      setStatus(code === 0 ? 'sin-conexion' : code === 401 ? 'codigo' : code === 429 ? 'limite' : 'error');
       if (code === -1) console.error(e);
     } finally { if (current === run) current = undefined; }
   })();
@@ -111,12 +145,18 @@ async function round(run: Run) {
     const dirty = await db.records.where('dirty').equals(1).limit(BATCH).toArray();
     if (dirty.length && status === 'ok') setStatus('sincronizando');
     const since = (await getMeta<number>('rev')) ?? 0;
-    const res = await call<{ rev: number; changes: Wire[] }>('sync', {
+    const code = await getMeta<string>('code');
+    const send = () => call<{ rev: number; changes: Wire[] }>('sync', {
       method: 'POST',
       body: JSON.stringify({
         since, changes: dirty.map((r): Wire => ({ k: r.kind, i: r.id, d: r.data === null ? null : JSON.stringify(r.data), u: r.updated })),
       }),
     }, { signal: run.control.signal });
+    const res = await send().catch(async (e) => {
+      // Puede haberse cambiado aquí mismo mientras se enviaba.
+      if (e instanceof ApiError && e.status === 401 && ((await getMeta('code')) !== code || await adoptNext())) return send();
+      throw e;
+    });
     if (dirty.length || res.changes.length || res.rev !== since) await apply(dirty, since, res);
     synced = Date.now();
     watchers.forEach((fn) => fn());
@@ -156,7 +196,7 @@ export function startSync() {
     dropStuck(30_000);
     const now = Date.now();
     const idle = now - used > IN_USE;
-    if (current || (idle && (document.visibilityState !== 'visible' || now - tried < 20_000))) return;
+    if (current || now - tried < pause || (idle && (document.visibilityState !== 'visible' || now - tried < 20_000))) return;
     void sync();
   };
   // En iOS no siempre llega «visibilitychange» al volver a una app instalada, así que se escuchan varios avisos.

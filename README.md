@@ -40,8 +40,12 @@ Pon tu código postal y sube el cambio al repositorio.
 
 ## Cosas que conviene saber
 
-- **El código familiar es la llave**: quien lo tenga ve y cambia todo. Está en *Ajustes*; guárdalo.
+- **El código familiar es la llave**: quien lo tenga ve y cambia todo. Está en *Ajustes*; guárdalo. Si se filtra o perdéis un
+  móvil, *Ajustes → Cambiar el código*: el anterior deja de valer y los datos se conservan.
 - **Si lo pierdes**, en la consola de D1 ejecuta `DELETE FROM family;` y vuelve a crear la familia. Los datos se conservan.
+- **Nadie puede hacerte pagar** en el plan gratuito de Cloudflare: si se gastan las 100.000 peticiones del día, rechaza las
+  siguientes hasta las 00:00 UTC. La app sigue funcionando en cada móvil y envía los cambios después. Comprueba en
+  *Billing → Subscriptions* que no aparece «Workers Paid».
 - **Copia de seguridad**: *Ajustes → Descargar copia*.
 - **La API de Mercadona no es oficial** y puede cambiar sin aviso. Todo lo que depende de su formato está en
   `src/lib/mercadona.ts` y `scripts/snapshot-catalog.mjs`. Los precios son orientativos.

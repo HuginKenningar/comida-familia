@@ -1,5 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useApp, useHash } from './components/app';
 import { Icon, type IconName } from './components/icons';
 import { subscribeSync, sync, syncStatus } from './lib/api';
@@ -9,7 +9,7 @@ import { RecipesScreen } from './screens/recipes';
 import { SettingsScreen } from './screens/settings';
 import { ShoppingScreen } from './screens/shopping';
 import { WeekScreen } from './screens/week';
-import { Onboarding, Welcome } from './screens/welcome';
+import { NewCodeSheet, Onboarding, Welcome } from './screens/welcome';
 
 const TABS: { id: string; name: string; icon: IconName }[] = [
   { id: 'semana', name: 'Semana', icon: 'semana' },
@@ -21,7 +21,8 @@ const TABS: { id: string; name: string; icon: IconName }[] = [
 const STATUS = {
   ok: '', sincronizando: '', 'sin-conexion': 'Sin conexión. Lo que cambies se enviará después.',
   error: 'No se puede sincronizar ahora. Tus cambios están a salvo en este dispositivo.',
-  codigo: 'El código de la familia ya no vale. Sal desde Ajustes y vuelve a entrar.',
+  codigo: 'El código de la familia ha cambiado. Toca aquí para escribir el nuevo.',
+  limite: 'Hoy se ha llegado al límite gratuito. Tus cambios están a salvo aquí y se enviarán mañana.',
 };
 
 export function App() {
@@ -29,8 +30,10 @@ export function App() {
   const { state } = useApp();
   const session = useLiveQuery(async () => ({ code: await getMeta<string>('code'), onboarding: await getMeta<boolean>('onboarding') }));
   const status = useSyncExternalStore(subscribeSync, syncStatus);
+  const [asking, setAsking] = useState(false);
+  const invite = hash.startsWith('unirse/') ? hash.slice(7) : undefined;
   if (!session) return <main className="splash" aria-busy="true" />;
-  if (!session.code) return <Welcome invite={hash.startsWith('unirse/') ? hash.slice(7) : undefined} />;
+  if (!session.code) return <Welcome invite={invite} />;
   if (session.onboarding) return <Onboarding />;
 
   const tab = TABS.some((t) => t.id === hash) || hash === 'ajustes' ? hash : 'semana';
@@ -46,7 +49,8 @@ export function App() {
         <a href="#/ajustes" aria-current={tab === 'ajustes' ? 'page' : undefined}><span className="nav-icon"><Icon name="ajustes" size={24} /></span>Ajustes</a>
       </nav>
       <div className="content">
-        {STATUS[status] && <button className="status" onClick={() => void sync()}>{STATUS[status]}</button>}
+        {STATUS[status] && <button className="status" onClick={() => (status === 'codigo' ? setAsking(true) : void sync())}>{STATUS[status]}</button>}
+        {status === 'codigo' && (asking || invite) && <NewCodeSheet invite={invite} onClose={() => { setAsking(false); if (invite) location.hash = '#/'; }} />}
         {tab === 'semana' && <WeekScreen />}
         {tab === 'recetas' && <RecipesScreen />}
         {tab === 'compra' && <ShoppingScreen />}
