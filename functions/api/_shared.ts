@@ -1,0 +1,33 @@
+export interface Env { DB: D1Database }
+
+export const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+export const fail = (error: string, status: number) => json({ error }, status);
+
+export async function sha256(text: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** El código se compara sin guiones, espacios ni mayúsculas. */
+export const cleanCode = (code: string | null) => (code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+let ready: Promise<unknown> | undefined;
+/** Crea las tablas la primera vez, para no tener que ejecutar migraciones a mano. */
+export function prepare(db: D1Database) {
+  ready ??= db.batch([
+    db.prepare('CREATE TABLE IF NOT EXISTS family (id INTEGER PRIMARY KEY CHECK (id = 1), code_hash TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL)'),
+    db.prepare(`CREATE TABLE IF NOT EXISTS records (
+      kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT, updated INTEGER NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY (kind, id)) WITHOUT ROWID`),
+    db.prepare('CREATE INDEX IF NOT EXISTS records_rev ON records (rev)'),
+    db.prepare('CREATE TABLE IF NOT EXISTS catalog_cache (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched INTEGER NOT NULL)'),
+  ]).catch((e) => { ready = undefined; throw e; });
+  return ready;
+}
+
+export async function isFamily(request: Request, env: Env) {
+  const code = cleanCode(request.headers.get('x-family-code'));
+  if (code.length < 12) return false;
+  const row = await env.DB.prepare('SELECT 1 AS ok FROM family WHERE id = 1 AND code_hash = ?').bind(await sha256(code)).first();
+  return row !== null;
+}
