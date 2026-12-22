@@ -3,8 +3,8 @@ import { cook, uncook } from '../src/lib/cook';
 import { week } from '../src/lib/dates';
 import { accepts, conflicts, kindOf, proposals } from '../src/lib/diet';
 import { packSize } from '../src/lib/mercadona';
-import { coverage, planNeeds, syncShopping } from '../src/lib/needs';
-import { buy, ingredientFor, itemFromProduct, setStockTotal, undoBuy } from '../src/lib/purchase';
+import { coverage, listMissing, planNeeds, syncShopping } from '../src/lib/needs';
+import { buy, ingredientFor, ingredientNamed, itemFromProduct, setStockTotal, undoBuy } from '../src/lib/purchase';
 import { attKey, dishPeople, eaters, recipeItems } from '../src/lib/state';
 import { suggestWeek } from '../src/lib/suggest';
 import { formatQty } from '../src/lib/text';
@@ -132,6 +132,103 @@ describe('lista de la compra', () => {
     const f = new Family().dish('a', TUE, 'macarrones-atun').put([{ kind: 'pref', id: 'macarrones', data: { product: '6250' } }]);
     f.put(syncShopping(f.state, catalog, MON, WED));
     expect(item(f, 'macarrones')!.product).toBe('6250');
+  });
+});
+
+describe('compra entre dispositivos y recetas', () => {
+  const buyAll = (f: Family) => { for (const i of f.state.shop.filter((x) => !x.bought)) f.put(buy(f.state, catalog, i, TUE)); };
+  const base = new Family().state;
+  // Solo se estorban las recetas que comparten algún ingrediente que no sea básico.
+  const items = new Map(base.recipes.map((r) => [r.id, new Set(r.items.map((i) => i.ing).filter((i) => !base.ingredients.get(i)!.staple))]));
+  const pairs = base.recipes.flatMap((a) => base.recipes.filter((b) => a.id !== b.id && [...items.get(a.id)!].some((i) => items.get(b.id)!.has(i))).map((b) => [a.id, b.id]));
+
+  it('comprar la lista basta para dos recetas cualesquiera, con 1 a 5 personas', () => {
+    expect(pairs.length).toBeGreaterThan(1000);
+    const again: string[] = [];
+    pairs.forEach(([a, b], n) => {
+      const f = new Family().dish('a', TUE, a).dish('b', WED, b);
+      const people = 1 + (n % 5);
+      f.put([...f.state.members.slice(people).map((m) => ({ kind: 'member' as const, id: m.id, data: null })), { kind: 'day', id: TUE, data: { guests: Math.max(0, people - 4) } }]);
+      f.put(syncShopping(f.state, catalog, MON, WED));
+      buyAll(f);
+      if (syncShopping(f.state, catalog, MON, WED).length) again.push(`${a}+${b} (${people})`);
+    });
+    expect(again).toEqual([]);
+  });
+
+  it('un móvil atrasado no deshace lo comprado en otro', () => {
+    const f = new Family().dish('a', TUE, 'macarrones-atun');
+    f.put(syncShopping(f.state, catalog, MON, WED));
+    // El otro móvil planifica otra receta sin saber aún de la compra, y reescribe el artículo.
+    const late = new Family().put([...f.rows.values()]).dish('b', WED, 'macarrones-brocoli');
+    const rewrite = syncShopping(late.state, catalog, MON, WED);
+    const id = item(f, 'macarrones')!.id;
+    expect(rewrite.some((c) => c.id === id)).toBe(true);
+    buyAll(f);
+    f.dish('b', WED, 'macarrones-brocoli').put(rewrite);
+    expect(f.state.shop.find((s) => s.id === id)).toMatchObject({ bought: true });
+    // Lo que aún falte se pide aparte, y al comprarlo se suma.
+    f.put(syncShopping(f.state, catalog, MON, WED));
+    expect(item(f, 'macarrones')!.id).not.toBe(id);
+    buyAll(f);
+    expect(f.state.stock.filter((s) => s.ing === 'macarrones').reduce((n, s) => n + s.qty, 0)).toBe(1000);
+    expect(syncShopping(f.state, catalog, MON, WED)).toEqual([]);
+  });
+
+  it('un móvil atrasado que quita el artículo comprado no bloquea la siguiente compra', () => {
+    const f = new Family().dish('a', TUE, 'macarrones-atun');
+    f.put(syncShopping(f.state, catalog, MON, WED));
+    const { id } = item(f, 'macarrones')!;
+    buyAll(f);
+    f.put([{ kind: 'shop', id, data: null }]).dish('b', WED, 'macarrones-brocoli');
+    f.put(syncShopping(f.state, catalog, MON, WED));
+    expect(item(f, 'macarrones')).toBeDefined();
+    expect(item(f, 'macarrones')!.id).not.toBe(id);
+  });
+
+  it('deshacer una compra la deja otra vez pendiente', () => {
+    const f = new Family().dish('a', TUE, 'macarrones-atun');
+    f.put(syncShopping(f.state, catalog, MON, WED));
+    buyAll(f);
+    f.put(undoBuy(f.state.shop.find((s) => s.ing === 'macarrones')!));
+    expect(item(f, 'macarrones')).toBeDefined();
+  });
+
+  it('«Comprar lo que falta» suma las recetas y no duplica al repetir', () => {
+    const f = new Family();
+    let n = 0;
+    const press = (id: string, people = 4) => listMissing(f.state, catalog, f.state.recipeById.get(id)!, people, false, MON, WED, () => `n${n++}`);
+    f.put(press('macarrones-atun'));
+    expect(item(f, 'macarrones')!.packs).toBe(1);
+    expect(press('macarrones-atun')).toEqual([]);
+    f.put(press('macarrones-brocoli'));
+    expect(f.state.shop.filter((s) => s.ing === 'macarrones')).toHaveLength(1);
+    expect(item(f, 'macarrones')!.packs).toBe(2);
+    expect(press('macarrones-brocoli')).toEqual([]);
+    // Ponerles día después no pide nada más.
+    f.dish('a', TUE, 'macarrones-atun').dish('b', WED, 'macarrones-brocoli');
+    expect(syncShopping(f.state, catalog, MON, WED)).toEqual([]);
+    buyAll(f);
+    expect(syncShopping(f.state, catalog, MON, WED)).toEqual([]);
+  });
+
+  it('una receta sin día se suma a lo que ya pide el planning', () => {
+    const f = new Family().dish('a', TUE, 'macarrones-atun');
+    f.put(syncShopping(f.state, catalog, MON, WED));
+    f.put(listMissing(f.state, catalog, f.state.recipeById.get('macarrones-brocoli')!, 4, false, MON, WED, () => crypto.randomUUID()));
+    expect(f.state.shop.filter((s) => s.ing === 'macarrones').map((s) => s.packs)).toEqual([2]);
+    expect(syncShopping(f.state, catalog, MON, WED)).toEqual([]);
+    // La que ya está en el planning no se cuenta dos veces.
+    expect(listMissing(f.state, catalog, f.state.recipeById.get('macarrones-atun')!, 4, false, MON, WED, () => 'x')).toEqual([]);
+  });
+
+  it('reconoce un ingrediente escrito a mano', () => {
+    const named = (t: string) => ingredientNamed(base, t)?.id;
+    expect(named('Tomates')).toBe(named('tomate'));
+    expect(named('limones')).toBe('limon');
+    expect(named(' MACARRONES ')).toBe('macarrones');
+    expect(named('servilletas')).toBeUndefined();
+    expect(named('')).toBeUndefined();
   });
 });
 

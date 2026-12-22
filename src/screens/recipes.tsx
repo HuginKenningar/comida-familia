@@ -5,11 +5,12 @@ import { Chip, Empty, KindTag, SearchBox, Sheet, Stepper, Thumb, Tile } from '..
 import { CATEGORIES, RECIPES } from '../data/recipes';
 import { addDays, DAYS, shortDate, today, weekday } from '../lib/dates';
 import { kindOf } from '../lib/diet';
-import { coverage, packsFor, pantry, sizeFor } from '../lib/needs';
-import { dishesOn, eaters, recipeItems, type Change } from '../lib/state';
+import { horizonEnd, useWeeks } from '../lib/horizon';
+import { coverage, listMissing, pantry } from '../lib/needs';
+import { dishesOn, eaters, recipeItems } from '../lib/state';
 import { dishName, newDish } from '../lib/suggest';
 import { count, formatQty, matches } from '../lib/text';
-import type { Ingredient, Recipe, ShopItem } from '../lib/types';
+import type { Ingredient, Recipe } from '../lib/types';
 import { IngredientPicker, ProductPicker } from './products';
 
 const FILTERS = [
@@ -98,20 +99,14 @@ export function RecipeSheet({ recipe, onClose, onOpen, people: initial, variant:
   const items = recipeItems(recipe, variant);
   const kind = kindOf(state, items);
   const { missing } = coverage(state, recipe, people, variant);
+  const weeks = useWeeks();
   const lack = new Map(missing.map((m) => [m.ing, m.qty]));
   const builtIn = RECIPES.some((r) => r.id === recipe.id);
   const main = items.filter((i) => !state.ingredients.get(i.ing)?.staple);
   const staples = items.filter((i) => state.ingredients.get(i.ing)?.staple);
 
   const addMissing = () => {
-    const listed = new Set(state.shop.filter((s) => !s.bought).map((s) => s.ing));
-    const changes = missing.filter((m) => !listed.has(m.ing)).flatMap(({ ing, qty }): Change[] => {
-      const i = state.ingredients.get(ing);
-      if (!i) return [];
-      const item: ShopItem = { ing, product: catalog.forIngredient(i, state.prefs.get(ing))?.id, name: i.name, unit: i.unit, packs: 1 };
-      item.packs = i.staple ? 1 : packsFor(qty, sizeFor(state, catalog, item));
-      return [{ kind: 'shop', id: newId(), data: item }];
-    });
+    const changes = listMissing(state, catalog, recipe, people, variant, today(), horizonEnd(weeks), newId);
     void commit(changes, changes.length ? `${count(changes.length, 'ingrediente')} en la lista de la compra` : 'Ya estaba todo en la lista');
   };
   const duplicate = () => {

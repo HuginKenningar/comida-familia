@@ -1,11 +1,9 @@
 import type { CatalogIndex } from './mercadona';
 import { productUnit } from './mercadona';
 import { sizeFor } from './needs';
-import type { Change, State } from './state';
-import { matches } from './text';
+import { purchaseId, type Change, type State } from './state';
+import { matches, norm } from './text';
 import type { Ingredient, Product, ShopItem, Stock, With } from './types';
-
-const stockId = (itemId: string) => `compra-${itemId}`;
 
 /** Convierte un artículo de la lista en existencias. */
 export function toStock(state: State, catalog: CatalogIndex, item: ShopItem, today: string): Stock {
@@ -30,14 +28,14 @@ export function buy(state: State, catalog: CatalogIndex, item: With<ShopItem>, t
   const bought: Change = { kind: 'shop', id, data: { ...data, bought: true, boughtAt: today } };
   // Lo apuntado a mano sin producto (servilletas, pilas…) no es comida.
   if (!item.ing && !item.product) return [bought];
-  return [bought, { kind: 'stock', id: stockId(id), data: toStock(state, catalog, item, today) }];
+  return [bought, { kind: 'stock', id: purchaseId(id), data: toStock(state, catalog, item, today) }];
 }
 
 export function undoBuy(item: With<ShopItem>): Change[] {
   const { id, boughtAt: _, ...data } = item;
   return [
     { kind: 'shop', id, data: { ...data, bought: false } },
-    { kind: 'stock', id: stockId(id), data: null },
+    { kind: 'stock', id: purchaseId(id), data: null },
   ];
 }
 
@@ -48,6 +46,13 @@ export function ingredientFor(state: State, product: Product): Ingredient | unde
   return all.find((i) => i.product === product.id)
     ?? all.filter((i) => i.terms && i.category === product.c && matches(product.n, i.terms))
       .sort((a, b) => b.terms.length - a.terms.length)[0];
+}
+
+/** Ingrediente que se llama así, en singular o plural: «Tomates» es «Tomate». */
+export function ingredientNamed(state: State, text: string): Ingredient | undefined {
+  const same = (a: string, b: string) => a === b || `${a}s` === b || `${a}es` === b;
+  const name = norm(text).trim();
+  return name ? [...state.ingredients.values()].find((i) => same(norm(i.name), name) || same(name, norm(i.name))) : undefined;
 }
 
 export function itemFromProduct(state: State, product: Product): ShopItem {

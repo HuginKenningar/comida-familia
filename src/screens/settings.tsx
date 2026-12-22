@@ -1,9 +1,9 @@
 import qrcode from 'qrcode-generator';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { newId, useApp, useMeta } from '../components/app';
 import { Icon } from '../components/icons';
 import { Avatar, Chip, Sheet } from '../components/ui';
-import { ApiError, findWarehouse } from '../lib/api';
+import { ApiError, findWarehouse, lastSync, subscribeSync, syncNow, syncStatus } from '../lib/api';
 import { exportBackup, importBackup, wipe } from '../lib/db';
 import { DAYS } from '../lib/dates';
 import { DIETS } from '../lib/diet';
@@ -117,6 +117,24 @@ export function ShareCode({ code }: { code: string }) {
   );
 }
 
+function SyncInfo() {
+  const { notify } = useApp();
+  const last = useSyncExternalStore(subscribeSync, lastSync);
+  const [busy, setBusy] = useState(false);
+  const now = async () => {
+    setBusy(true);
+    await syncNow();
+    setBusy(false);
+    notify(syncStatus() === 'ok' ? 'Todo al día' : 'No se ha podido sincronizar. Tus cambios están a salvo aquí.');
+  };
+  return (
+    <div className="split">
+      <span><strong>Datos compartidos</strong><small>{last ? `Al día a las ${new Date(last).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : 'Aún sin sincronizar'}</small></span>
+      <button className="btn" onClick={() => void now()} disabled={busy}><Icon name="sincro" size={18} />{busy ? 'Sincronizando…' : 'Sincronizar'}</button>
+    </div>
+  );
+}
+
 export function SettingsScreen() {
   const { state, catalog, commit, notify, refreshCatalog } = useApp();
   const code = useMeta<string>('code');
@@ -147,7 +165,7 @@ export function SettingsScreen() {
     <main className="screen narrow">
       <header className="top"><h1>Ajustes</h1></header>
       <section className="card"><h2>La familia</h2><MemberList /></section>
-      {code && <section className="card"><h2>Entrar desde otro móvil</h2><ShareCode code={code} /></section>}
+      {code && <section className="card"><h2>Entrar desde otro móvil</h2><ShareCode code={code} /><SyncInfo /></section>}
       <section className="card"><h2>Mercadona</h2>
         <PostalCode />
         <p className="note">{catalog.catalog.products.length.toLocaleString('es-ES')} productos con precios del {new Date(catalog.catalog.date).toLocaleDateString('es-ES')}

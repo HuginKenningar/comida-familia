@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useApp } from '../components/app';
 import { SearchBox, Sheet, Thumb, Tile } from '../components/ui';
 import { packLabel, productUnit, type CatalogIndex } from '../lib/mercadona';
-import { ingredientFor } from '../lib/purchase';
+import { ingredientFor, ingredientNamed } from '../lib/purchase';
 import type { Change, State } from '../lib/state';
 import { euros, matches, norm } from '../lib/text';
 import type { Ingredient, Product } from '../lib/types';
@@ -96,21 +96,23 @@ export function ProductPicker({ title, ingredient, current, onPick, onClose }: {
 
 /** Añadir a la lista: catálogo o texto libre. */
 export function AddToList({ onProduct, onText, onClose }: { onProduct: (p: Product) => void; onText: (t: string) => void; onClose: () => void }) {
-  const { catalog } = useApp();
+  const { state, catalog } = useApp();
   const [query, setQuery] = useState('');
   const list = useMemo(() => catalog.search(query, 60), [catalog, query]);
   const text = query.trim();
+  const known = ingredientNamed(state, text);
   return (
     <Sheet title="Añadir a la compra" onClose={onClose} tall>
       <SearchBox value={query} onChange={setQuery} placeholder="Buscar en Mercadona" autoFocus />
       {!text && <p className="note">Busca cualquier producto de alimentación. Para lo demás (servilletas, pilas…), escríbelo y añádelo tal cual.</p>}
       <div className="rows">
+        {list.map((p) => <ProductRow key={p.id} product={p} onClick={() => onProduct(p)} />)}
         {text && (
           <button className="row" onClick={() => { onText(text); setQuery(''); }}>
-            <Tile emoji="✏️" size={52} /><span className="row-main"><strong>Añadir «{text}»</strong><small>Solo como texto</small></span>
+            <Tile emoji="✏️" size={52} /><span className="row-main"><strong>Añadir «{text}»</strong>
+              <small>{known ? 'Al comprarlo, irá a la despensa' : 'Solo como nota: no irá a la despensa'}</small></span>
           </button>
         )}
-        {list.map((p) => <ProductRow key={p.id} product={p} onClick={() => onProduct(p)} />)}
       </div>
     </Sheet>
   );

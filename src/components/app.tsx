@@ -33,8 +33,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const area = useRef<HTMLDivElement>(null);
   // Como popover, el aviso se ve también por encima de un panel abierto.
   useEffect(() => {
-    if (area.current?.matches(':popover-open')) area.current.hidePopover();
-    if (toast) area.current?.showPopover();
+    // Los móviles antiguos no lo tienen: allí el aviso sale como un elemento normal.
+    if (!area.current?.showPopover) return;
+    if (area.current.matches(':popover-open')) area.current.hidePopover();
+    if (toast) area.current.showPopover();
   }, [toast]);
 
   const show = useCallback((t: Toast) => {
@@ -45,10 +47,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const notify = useCallback((text: string) => show({ text }), [show]);
 
   const commit = useCallback(async (changes: Change[], message?: string) => {
-    if (!message) return save(changes);
-    const before = await Promise.all(changes.map(async (c) => ({ ...c, data: (await getRecord(c.kind, c.id)) ?? null }) as Change));
-    await save(changes);
-    show({ text: message, undo: () => { void save(before); setToast(undefined); } });
+    try {
+      if (!message) return await save(changes);
+      const before = await Promise.all(changes.map(async (c) => ({ ...c, data: (await getRecord(c.kind, c.id)) ?? null }) as Change));
+      await save(changes);
+      show({ text: message, undo: () => { void save(before); setToast(undefined); } });
+    } catch (e) {
+      console.error(e);
+      show({ text: 'No se ha podido guardar. Cierra la app del todo, ábrela y repítelo.' });
+    }
   }, [show]);
 
   const refreshCatalog = useCallback(async (warehouse?: string, onProgress?: (r: number) => void) => {

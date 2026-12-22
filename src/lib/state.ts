@@ -23,9 +23,12 @@ export interface State {
   stock: With<Stock>[];
   frozen: With<Frozen>[];
   shop: With<ShopItem>[];
-  /** Todos los ids de la lista, también los ya archivados: reutilizar uno pisaría su compra. */
+  /** Todos los ids usados en la lista, también los archivados o quitados ya comprados: reutilizar uno pisaría su compra. */
   shopIds: Set<string>;
 }
+
+/** Entrada de la despensa que crea la compra de un artículo. */
+export const purchaseId = (itemId: string) => `compra-${itemId}`;
 
 export function buildState(rows: Row[]): State {
   const of = <K extends Kind>(kind: K) =>
@@ -37,6 +40,13 @@ export function buildState(rows: Row[]): State {
     recipeById.set(recipe.id, recipe);
     if (isHidden) hidden.add(recipe.id);
   }
+  const stock = of('stock');
+  const purchases = new Map(stock.map((s) => [s.id, s]));
+  // Un móvil que aún no sabía de la compra puede haber reescrito el artículo. Si está en la despensa, está comprado.
+  const shop = of('shop').map((s): With<ShopItem> => {
+    const got = purchases.get(purchaseId(s.id));
+    return got && !s.bought ? { ...s, bought: true, boughtAt: got.added } : s;
+  });
   const ingredients = new Map(INGREDIENTS.map((i) => [i.id, i]));
   for (const i of of('ingredient')) ingredients.set(i.id, i);
 
@@ -52,10 +62,10 @@ export function buildState(rows: Row[]): State {
     hidden,
     ingredients,
     prefs: new Map(of('pref').map((p) => [p.id, p.product])),
-    stock: of('stock').filter((s) => s.qty > 0),
+    stock: stock.filter((s) => s.qty > 0),
     frozen: of('frozen').filter((f) => f.portions > 0).sort((a, b) => a.date.localeCompare(b.date)),
-    shop: of('shop').filter((s) => !s.cleared),
-    shopIds: new Set(of('shop').map((s) => s.id)),
+    shop: shop.filter((s) => !s.cleared),
+    shopIds: new Set([...shop.map((s) => s.id), ...stock.filter((s) => s.id.startsWith(purchaseId(''))).map((s) => s.id.slice(purchaseId('').length))]),
   };
 }
 

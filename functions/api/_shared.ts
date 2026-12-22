@@ -12,17 +12,21 @@ export async function sha256(text: string) {
 /** El código se compara sin guiones, espacios ni mayúsculas. */
 export const cleanCode = (code: string | null) => (code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-let ready: Promise<unknown> | undefined;
-/** Crea las tablas la primera vez, para no tener que ejecutar migraciones a mano. */
-export function prepare(db: D1Database) {
-  ready ??= db.batch([
+let ready = false;
+/**
+ * Crea las tablas la primera vez, para no tener que ejecutar migraciones a mano.
+ * No se comparte la promesa entre peticiones: si se cortase la primera, las demás se quedarían esperándola.
+ */
+export async function prepare(db: D1Database) {
+  if (ready) return;
+  await db.batch([
     db.prepare('CREATE TABLE IF NOT EXISTS family (id INTEGER PRIMARY KEY CHECK (id = 1), code_hash TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL)'),
     db.prepare(`CREATE TABLE IF NOT EXISTS records (
       kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT, updated INTEGER NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY (kind, id)) WITHOUT ROWID`),
     db.prepare('CREATE INDEX IF NOT EXISTS records_rev ON records (rev)'),
     db.prepare('CREATE TABLE IF NOT EXISTS catalog_cache (key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched INTEGER NOT NULL)'),
-  ]).catch((e) => { ready = undefined; throw e; });
-  return ready;
+  ]);
+  ready = true;
 }
 
 export async function isFamily(request: Request, env: Env) {

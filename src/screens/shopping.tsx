@@ -6,7 +6,7 @@ import { today } from '../lib/dates';
 import { horizonEnd, setWeeks, useWeeks } from '../lib/horizon';
 import { packLabel, SECTION_ORDER } from '../lib/mercadona';
 import { planNeeds, syncShopping } from '../lib/needs';
-import { buy, itemFromProduct, toStock, undoBuy } from '../lib/purchase';
+import { buy, ingredientNamed, itemFromProduct, toStock, undoBuy } from '../lib/purchase';
 import type { Change } from '../lib/state';
 import { count, euros, formatQty } from '../lib/text';
 import type { Product, ShopItem, With } from '../lib/types';
@@ -43,6 +43,13 @@ export function ShoppingScreen() {
     const same = todo.find((i) => i.product === p.id);
     const { id, ...data } = same ?? { id: newId(), ...itemFromProduct(state, p) };
     void commit([{ kind: 'shop', id, data: same ? { ...data, packs: data.packs + 1, auto: false } : data }], `${p.n}, a la lista`);
+  };
+  // «tomates» escrito a mano es el ingrediente Tomate; «servilletas» se queda como nota.
+  const addText = (text: string) => {
+    const ing = ingredientNamed(state, text);
+    const product = ing && catalog.forIngredient(ing, state.prefs.get(ing.id));
+    if (product) addProduct(product);
+    else void commit([{ kind: 'shop', id: newId(), data: { ...(ing && { ing: ing.id, unit: ing.unit }), name: ing?.name ?? text, packs: 1 } }], `${text}, a la lista`);
   };
 
   return (
@@ -96,8 +103,7 @@ export function ShoppingScreen() {
           </ul>
         </section>
       )}
-      {adding && <AddToList onClose={() => setAdding(false)} onProduct={addProduct}
-        onText={(name) => void commit([{ kind: 'shop', id: newId(), data: { name, packs: 1 } }], `${name}, a la lista`)} />}
+      {adding && <AddToList onClose={() => setAdding(false)} onProduct={addProduct} onText={addText} />}
       {current && !current.bought && <ItemSheet item={current} onClose={() => setOpen(undefined)} />}
     </main>
   );

@@ -120,6 +120,8 @@ export interface ShopItem {
   packs: number;
   /** Lo puso el planning: se ajusta y se quita solo. */
   auto?: boolean;
+  /** Cuánto pide cada receta que se añadió con «Comprar lo que falta». */
+  recipes?: Record<string, number>;
   bought?: boolean;
   boughtAt?: string;
   cleared?: boolean;

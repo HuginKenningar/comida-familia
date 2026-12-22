@@ -5,18 +5,29 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-async function call<T>(path: string, init: RequestInit = {}, code?: string): Promise<T> {
-  let res: Response;
+interface Options { code?: string; timeout?: number; signal?: AbortSignal }
+
+/** Toda petición tiene un límite: con la app en segundo plano, un móvil puede dejarla colgada para siempre. */
+async function call<T>(path: string, init: RequestInit = {}, { code, timeout = 15_000, signal }: Options = {}): Promise<T> {
+  const key = code ?? (await getMeta<string>('code')) ?? '';
+  const control = new AbortController();
+  const stop = () => control.abort();
+  let late = false;
+  const timer = setTimeout(() => { late = true; stop(); }, timeout);
+  signal?.addEventListener('abort', stop);
+  if (signal?.aborted) stop();
   try {
-    res = await fetch(`/api/${path}`, {
-      ...init, headers: { 'content-type': 'application/json', 'x-family-code': code ?? (await getMeta<string>('code')) ?? '' },
-    });
-  } catch {
-    throw new ApiError('No hay conexión.', 0);
+    const res = await fetch(`/api/${path}`, { ...init, signal: control.signal, headers: { 'content-type': 'application/json', 'x-family-code': key } });
+    const body = await res.json().catch((e) => { if (control.signal.aborted) throw e; return null; }) as (T & { error?: string }) | null;
+    if (!res.ok || !body) throw new ApiError(body?.error ?? 'El servidor no responde. Prueba dentro de un rato.', res.status);
+    return body;
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    throw late ? new ApiError('El servidor tarda demasiado. Prueba dentro de un rato.', 408) : new ApiError('No hay conexión.', 0);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
   }
-  const body = await res.json().catch(() => null) as (T & { error?: string }) | null;
-  if (!res.ok || !body) throw new ApiError(body?.error ?? 'El servidor no responde. Prueba dentro de un rato.', res.status);
-  return body;
 }
 
 // ───────────── Familia ─────────────
@@ -36,7 +47,7 @@ export async function createFamily() {
   return code;
 }
 export async function joinFamily(code: string) {
-  await call('family', { method: 'PUT' }, code);
+  await call('family', { method: 'PUT' }, { code });
   await setMeta('code', code.trim().toUpperCase());
   await sync();
 }
@@ -49,78 +60,136 @@ export const subscribeSync = (fn: () => void) => { watchers.add(fn); return () =
 export const syncStatus = () => status;
 const setStatus = (s: SyncStatus) => { if (s !== status) { status = s; watchers.forEach((fn) => fn()); } };
 
+let synced: number | undefined;
+/** Cuándo se habló por última vez con el servidor. */
+export const lastSync = () => synced;
+
 interface Wire { k: Kind; i: string; d: string | null; u: number }
+interface Run { started: number; control: AbortController; done: Promise<void> }
 const BATCH = 200;
-let running: Promise<void> | undefined;
+let current: Run | undefined;
+let tried = 0;
 let again = false;
 
 /** Envía lo pendiente y recibe lo nuevo. Si ya hay una en marcha, se repite al terminar. */
 export function sync(): Promise<void> {
-  if (running) { again = true; return running; }
-  running = (async () => {
+  if (current) { again = true; return current.done; }
+  const run: Run = { started: Date.now(), control: new AbortController(), done: Promise.resolve() };
+  current = run;
+  tried = run.started;
+  run.done = (async () => {
     try {
-      do { again = false; await round(); } while (again);
-      setStatus('ok');
+      do { again = false; await round(run); } while (again && current === run);
+      if (current === run) setStatus('ok');
     } catch (e) {
+      if (current !== run) return;
       const code = e instanceof ApiError ? e.status : -1;
       setStatus(code === 0 ? 'sin-conexion' : code === 401 ? 'codigo' : 'error');
       if (code === -1) console.error(e);
-    } finally { running = undefined; }
+    } finally { if (current === run) current = undefined; }
   })();
-  return running;
+  return run.done;
 }
 
-async function round() {
+/** Da por perdida la que está en marcha si lleva demasiado. Lo que no llegó a enviar sigue pendiente. */
+function dropStuck(limit: number) {
+  if (!current || Date.now() - current.started < limit) return;
+  const lost = current;
+  current = undefined;
+  lost.control.abort();
+}
+
+export function syncNow() {
+  dropStuck(5_000);
+  return sync();
+}
+
+async function round(run: Run) {
   if (!(await getMeta('code'))) return;
   for (;;) {
+    run.started = Date.now();
     const dirty = await db.records.where('dirty').equals(1).limit(BATCH).toArray();
-    if (dirty.length) setStatus('sincronizando');
+    if (dirty.length && status === 'ok') setStatus('sincronizando');
     const since = (await getMeta<number>('rev')) ?? 0;
     const res = await call<{ rev: number; changes: Wire[] }>('sync', {
       method: 'POST',
       body: JSON.stringify({
         since, changes: dirty.map((r): Wire => ({ k: r.kind, i: r.id, d: r.data === null ? null : JSON.stringify(r.data), u: r.updated })),
       }),
-    });
-    await db.transaction('rw', db.records, db.meta, async () => {
-      const sent = await db.records.bulkGet(dirty.map((r) => r.key));
-      // Lo que se haya vuelto a cambiar mientras tanto sigue pendiente.
-      await db.records.bulkPut(sent.flatMap((r, i) => (r && r.updated === dirty[i].updated ? [{ ...r, dirty: 0 as const }] : [])));
-      const keys = res.changes.map((c) => `${c.k}/${c.i}`);
-      const local = await db.records.bulkGet(keys);
-      const rows = res.changes.flatMap((c, i): RecordRow[] => (local[i]?.dirty && local[i]!.updated > c.u ? [] : [{
-        key: keys[i], kind: c.k, id: c.i, data: c.d === null ? null : JSON.parse(c.d), updated: c.u, dirty: 0,
-      }]));
-      await db.records.bulkPut(rows);
-      await db.meta.put({ key: 'rev', value: res.rev });
-    });
+    }, { signal: run.control.signal });
+    if (dirty.length || res.changes.length || res.rev !== since) await apply(dirty, since, res);
+    synced = Date.now();
+    watchers.forEach((fn) => fn());
     if (dirty.length < BATCH) return;
   }
 }
 
-/** Sincroniza al cambiar algo, al volver a la app, al recuperar la red y cada 20 segundos si está a la vista. */
+const apply = (dirty: RecordRow[], since: number, res: { rev: number; changes: Wire[] }) =>
+  db.transaction('rw', db.records, db.meta, async () => {
+    const sent = await db.records.bulkGet(dirty.map((r) => r.key));
+    // Lo que se haya vuelto a cambiar mientras tanto sigue pendiente.
+    await db.records.bulkPut(sent.flatMap((r, i) => (r && r.updated === dirty[i].updated ? [{ ...r, dirty: 0 as const }] : [])));
+    // Otra pestaña, o una petición más reciente, ya ha traído todo esto: aplicarlo sería volver atrás.
+    const stored = ((await db.meta.get('rev'))?.value as number | undefined) ?? 0;
+    if (stored > since && stored >= res.rev) return;
+    const keys = res.changes.map((c) => `${c.k}/${c.i}`);
+    const local = await db.records.bulkGet(keys);
+    const rows = res.changes.flatMap((c, i): RecordRow[] => (local[i]?.dirty && local[i]!.updated > c.u ? [] : [{
+      key: keys[i], kind: c.k, id: c.i, data: c.d === null ? null : JSON.parse(c.d), updated: c.u, dirty: 0,
+    }]));
+    await db.records.bulkPut(rows);
+    await db.meta.put({ key: 'rev', value: res.rev });
+  });
+
+const IN_USE = 120_000;
+
+/**
+ * Sincroniza al cambiar algo, al volver a la app y al recuperar la red. Además pregunta por cambios de los demás
+ * cada 5 segundos mientras se usa la app y cada 20 si solo está a la vista.
+ */
 export function startSync() {
+  let used = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const soon = () => { clearTimeout(timer); timer = setTimeout(sync, 400); };
-  const visible = () => { if (document.visibilityState === 'visible') void sync(); };
+  const touch = () => { used = Date.now(); };
+  const tick = () => {
+    dropStuck(30_000);
+    const now = Date.now();
+    const idle = now - used > IN_USE;
+    if (current || (idle && (document.visibilityState !== 'visible' || now - tried < 20_000))) return;
+    void sync();
+  };
+  // En iOS no siempre llega «visibilitychange» al volver a una app instalada, así que se escuchan varios avisos.
+  const wake = () => {
+    if (document.visibilityState === 'hidden') return;
+    touch();
+    dropStuck(5_000);
+    if (!current) void sync();
+  };
   const stop = onLocalChange(soon);
-  const interval = setInterval(visible, 20_000);
-  document.addEventListener('visibilitychange', visible);
-  window.addEventListener('online', visible);
+  const interval = setInterval(tick, 5_000);
+  document.addEventListener('visibilitychange', wake);
+  document.addEventListener('pointerdown', touch);
+  for (const e of ['pageshow', 'focus', 'online']) window.addEventListener(e, wake);
   void sync();
   return () => {
     stop(); clearTimeout(timer); clearInterval(interval);
-    document.removeEventListener('visibilitychange', visible); window.removeEventListener('online', visible);
+    document.removeEventListener('visibilitychange', wake);
+    document.removeEventListener('pointerdown', touch);
+    for (const e of ['pageshow', 'focus', 'online']) window.removeEventListener(e, wake);
   };
 }
 
 // ───────────── Catálogo de Mercadona ─────────────
+// Aquí el servidor espera a su vez a Mercadona.
+const SLOW = { timeout: 30_000 };
+
 export const findWarehouse = async (postalCode: string) =>
-  (await call<{ warehouse: string }>(`mercadona/warehouse/${postalCode}`)).warehouse;
+  (await call<{ warehouse: string }>(`mercadona/warehouse/${postalCode}`, {}, SLOW)).warehouse;
 
 /** Descarga el catálogo entero del almacén de la familia. Si algo falla no se cambia el que hay. */
 export async function downloadCatalog(wh: string, onProgress?: (ratio: number) => void): Promise<Catalog> {
-  const { data: categories } = await call<{ data: CatalogCategory[] }>('mercadona/categories');
+  const { data: categories } = await call<{ data: CatalogCategory[] }>('mercadona/categories', {}, SLOW);
   const products = new Map<string, Product>();
   let oldest = Date.now();
   let next = 0;
@@ -128,7 +197,7 @@ export async function downloadCatalog(wh: string, onProgress?: (ratio: number) =
   await Promise.all(Array.from({ length: 4 }, async () => {
     while (next < categories.length) {
       const category = categories[next++];
-      const res = await call<{ fetched: number; data: Product[] }>(`mercadona/categories/${category.id}?wh=${wh}`)
+      const res = await call<{ fetched: number; data: Product[] }>(`mercadona/categories/${category.id}?wh=${wh}`, {}, SLOW)
         .catch((e) => { next = categories.length; throw e; });
       oldest = Math.min(oldest, res.fetched);
       for (const p of res.data) if (!products.has(p.id)) products.set(p.id, p);
