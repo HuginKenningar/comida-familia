@@ -13,11 +13,14 @@ entre los móviles de casa. Es una PWA: se instala como una app y funciona sin c
 No hay servidor que mantener: la web, tres pequeñas funciones y la base de datos van en el mismo proyecto de Pages
 y caben de sobra en el plan gratuito.
 
-1. **Crea la base de datos.** En el panel de Cloudflare, *Storage & Databases → D1 → Create*, con el nombre `comida-familia`.
-2. **Conecta el repositorio.** *Workers & Pages → Create → Pages → Connect to Git* y elige este repositorio.
+1. **Crea la base de datos.** En el panel de Cloudflare, *Storage & Databases → D1 SQL database → Create Database*, con el
+   nombre `comida-familia`.
+2. **Conecta el repositorio.** *Workers & Pages → Create application*. Abajo del todo, pulsa el enlace de Pages
+   (*Get started* o *Continue to Pages*), luego *Import an existing Git repository*, y elige este repositorio. No uses la
+   opción principal, que crea un Worker: esta app necesita Pages.
    - Build command: `npm run build`
    - Build output directory: `dist`
-3. **Enlaza la base de datos.** En el proyecto, *Settings → Bindings → Add → D1 database*:
+3. **Enlaza la base de datos.** En el proyecto, *Settings → Bindings → Add → D1 database bindings*:
    - Variable name: `DB` (tal cual, en mayúsculas)
    - Database: `comida-familia`
 4. **Vuelve a desplegar** (*Deployments → Retry deployment*) para que coja la base de datos. Las tablas se crean solas.
