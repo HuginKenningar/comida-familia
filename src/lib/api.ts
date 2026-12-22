@@ -15,7 +15,7 @@ async function call<T>(path: string, init: RequestInit = {}, code?: string): Pro
     throw new ApiError('No hay conexión.', 0);
   }
   const body = await res.json().catch(() => null) as (T & { error?: string }) | null;
-  if (!res.ok || !body) throw new ApiError(body?.error ?? 'El servidor no responde. ¿Están desplegadas las Functions?', res.status);
+  if (!res.ok || !body) throw new ApiError(body?.error ?? 'El servidor no responde. Prueba dentro de un rato.', res.status);
   return body;
 }
 

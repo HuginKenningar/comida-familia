@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && wrangler pages functions build functions --outdir .worker --compatibility-date 2026-12-01",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p functions/tsconfig.json --noEmit",
     "test": "vitest run",
-    "preview": "npm run build && wrangler pages dev dist --d1 DB --compatibility-date 2026-12-01 --port 8788",
+    "preview": "npm run build && wrangler dev --port 8788",
     "catalogo": "node scripts/snapshot-catalog.mjs",
     "iconos": "node scripts/icons.mjs"
   },
